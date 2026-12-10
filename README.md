@@ -1,0 +1,128 @@
+# aws-eventdriven-lab
+
+Event-driven order pipeline on AWS. FastAPI publishes events to **SNS**, which fans out to multiple **SQS** queues. **Celery** workers consume them with idempotent handlers, failed messages land in **dead-letter queues**, a **Lambda** captures them for review, and **CloudWatch** alarms alert on DLQ depth. Runs locally on **LocalStack** and deploys with **Terraform**.
+
+## Architecture
+
+```
+                         ┌──────────────► email-queue ───► email worker ──► SES
+                         │                    │
+FastAPI ──► SNS topic ───┼──────────────► audit-queue ───► audit worker
+POST /orders  order-events│                    │
+                         └──────────────► webhook-queue ─► webhook worker
+                                              │
+                         payments.fifo ───► boto3 consumer (ordered by order_id)
+
+Each queue ──(3 failed receives)──► DLQ ──► Lambda ──► S3/DynamoDB
+                                      └──► CloudWatch alarm ──► SNS ──► email
+```
+
+Diagram source and a rendered image live in `docs/diagrams/`.
+
+## Why SNS → SQS instead of publishing to many queues directly
+
+- **Decoupling:** the publisher doesn't know who consumes its events.
+- **Extensibility:** add a consumer by adding a subscription, with no change to the API.
+- **Filter policies:** each queue receives only the event types it needs (for example, `email-queue` gets only `order.created`).
+- **One publish call:** no partial-failure handling across N separate sends.
+
+Full write-up: [`docs/fanout-vs-direct-publish.md`](docs/fanout-vs-direct-publish.md)
+
+## Features
+
+- SNS topic with SQS subscriptions and per-queue filter policies
+- Celery workers on the SQS broker (kombu transport) with exponential backoff and `max_retries=3`
+- Idempotent consumers (Redis `SET NX` with TTL), because standard queues deliver at-least-once
+- DLQs with `maxReceiveCount = 3`, plus a Lambda that logs, stores, and summarizes failed messages
+- CloudWatch alarm on DLQ depth, with an SNS email subscription
+- FIFO queue for payment events with a plain boto3 long-polling consumer (see [`docs/fifo-and-kombu-limits.md`](docs/fifo-and-kombu-limits.md))
+- Terraform modules for the whole stack, with an optional CDK version
+- Optional Grafana + Prometheus observability
+
+## Tech stack
+
+Python, FastAPI, Celery, boto3, Redis, PostgreSQL, SNS, SQS, Lambda, CloudWatch, SES, Terraform, LocalStack, Docker Compose.
+
+## Getting started
+
+### Prerequisites
+
+- Docker and Docker Compose
+- Python 3.11+
+- Terraform 1.5+ (optional locally, required for real AWS)
+
+### Run locally
+
+```bash
+cp .env.example .env
+make up            # starts LocalStack, Postgres, Redis, API, workers
+make init          # creates topic, queues, subscriptions (or: make tf-apply ENV=local)
+```
+
+Publish an order:
+
+```bash
+curl -X POST http://localhost:8000/orders \
+  -H "Content-Type: application/json" \
+  -d '{"order_id": "ord-1001", "customer_email": "test@example.com", "total": 49.90}'
+```
+
+Watch the workers pick it up:
+
+```bash
+make logs
+```
+
+### Prove the failure path
+
+```bash
+make poison        # publishes a message built to fail 3 times
+```
+
+The message is retried 3 times, moves to the DLQ, the CloudWatch alarm fires, and the Lambda stores the payload for review. See [`docs/failure-walkthrough.md`](docs/failure-walkthrough.md).
+
+## Project layout
+
+```
+app/            FastAPI app, event publisher, Celery workers, idempotency
+lambdas/        DLQ processor
+terraform/      Terraform modules (and optional CDK)
+observability/  Grafana, Prometheus, YACE, Logs Insights queries
+scripts/        LocalStack init, poison message, load test
+tests/          Unit and LocalStack integration tests
+docs/           Architecture, diagrams, write-ups
+```
+
+## Build phases
+
+- [ ] Phase 1: local fan-out with LocalStack and filter policies
+- [ ] Phase 2: Celery consumers and idempotency
+- [ ] Phase 3: DLQs, Lambda processor, CloudWatch alarm
+- [ ] Phase 4: FIFO queue for payments
+- [ ] Phase 5: Terraform module (and optional CDK)
+- [ ] Phase 6: diagrams, failure walkthrough, write-ups
+
+## Design notes and gotchas
+
+- **SNS envelope:** SNS wraps messages in a JSON envelope unless raw message delivery is enabled. Celery expects its own message format, so a thin bridge (`app/workers/bridge.py`) reads from SQS and dispatches Celery tasks.
+- **Visibility timeout** must exceed the longest task runtime, or messages get processed twice.
+- **No Celery result backend on SQS.** Use Redis or Postgres if results are needed.
+- **ETA/countdown tasks** are limited by the visibility timeout, so avoid long delays.
+- **FIFO:** kombu's SQS transport handles FIFO queues poorly, so `payments.fifo` uses a dedicated boto3 consumer.
+- **SES is not a direct SNS subscriber.** The email worker calls SES. SNS email subscriptions are only used for alarm notifications.
+- **Queue policies** allow only `sns.amazonaws.com` with `aws:SourceArn` set to the topic.
+
+## Monitoring
+
+CloudWatch alarms own DLQ depth alerts. Optional Grafana dashboards read CloudWatch for queue health, and Prometheus covers app-level metrics (API and Celery task success, failure, retries). Saved Logs Insights queries for tracing an event ID across workers are in `observability/logs-insights/`.
+
+## Testing
+
+```bash
+make test          # unit tests
+make test-int      # integration tests against LocalStack
+```
+
+## License
+
+MIT

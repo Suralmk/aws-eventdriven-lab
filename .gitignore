@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+!*.tfvars.example
+.terraformrc
+terraform.rc
+# keep the lock file committed:
+# .terraform.lock.hcl
+
+# AWS CDK
+cdk.out/
+.cdk.staging/
+
+# LocalStack
+.localstack/
+localstack-data/
+volume/
+
+# Lambda build artifacts
+lambdas/**/package/
+lambdas/**/*.zip
+*.zip
+
+# Docker
+docker-compose.override.yml
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# Grafana / Prometheus local data
+observability/**/data/
+
+# IDEs and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
