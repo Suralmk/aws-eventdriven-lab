@@ -1,0 +1,14 @@
+# FastAPI order-events API. All config (AWS keys, region, SNS topic ARN,
+# queue names) comes from .env.
+#
+#   docker compose up -d --build
+#   curl http://localhost:8000/ready
+
+services:
+  api:
+    build: .
+    container_name: eventdriven-api
+    env_file: .env
+    ports:
+      - "8000:8000"
+    restart: unless-stopped

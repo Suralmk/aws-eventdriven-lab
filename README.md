@@ -92,9 +92,10 @@ Python, FastAPI, Celery, boto3, Redis, PostgreSQL, SNS, SQS, Lambda, CloudWatch,
 
 ```bash
 cp .env.example .env
-make up            # starts LocalStack, Postgres, Redis, API, workers
-make init          # creates topic, queues, subscriptions (or: make tf-apply ENV=local)
+docker compose up -d --build
 ```
+
+This runs the API on `http://localhost:8000` against the AWS account in `.env`. Set `SNS_TOPIC_ARN` to your real topic and leave `AWS_ENDPOINT_URL` empty. Check it is up with `curl http://localhost:8000/ready`; stop with `docker compose down`.
 
 Publish an order:
 
