@@ -61,3 +61,5 @@ observability/**/data/
 *.swp
 .DS_Store
 Thumbs.db
+env/
+test/
