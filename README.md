@@ -65,6 +65,16 @@ docker build -t eventdriven-api .
 docker run --env-file .env -p 8000:8000 eventdriven-api
 ```
 
+## AWS deployment
+
+The API runs in its own VPC: EC2 Auto Scaling group behind an Application Load Balancer, image from ECR, data in DynamoDB, secrets in Secrets Manager.
+
+SNS topic (FIFO): `arn:aws:sns:us-east-1:725335002518:order-events.fifo`. Set it as `SNS_TOPIC_ARN` in `.env`.
+
+![AWS infrastructure](docs/diagrams/aws-arch.jpeg)
+
+Full design (network, security groups, IAM, tables, deploy flow, cost): [`docs/infrastructure.md`](docs/infrastructure.md)
+
 ## Features
 
 - SNS topic with SQS subscriptions and per-queue filter policies
