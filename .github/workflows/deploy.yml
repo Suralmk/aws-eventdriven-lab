@@ -1,0 +1,79 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # GitHub OIDC -> AWS role, no stored AWS keys
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Run tests
+        run: |
+          if [ -d test ]; then python -m pytest -q; else echo "No test/ directory committed; skipping"; fi
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Install Session Manager plugin (SSH over SSM)
+        run: |
+          curl -fsSL "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb" -o /tmp/smp.deb
+          sudo dpkg -i /tmp/smp.deb
+
+      - name: Install deploy SSH key
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "${{ secrets.KAMAL_SSH_PRIVATE_KEY }}" > ~/.ssh/kamal_deploy
+          chmod 600 ~/.ssh/kamal_deploy
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - run: gem install kamal -v "~> 2.0" --no-document
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        run: kamal build push
+
+      # Hosts started from the pre-Kamal launch template run a plain `api`
+      # container on port 80, which kamal-proxy needs. Remove it if present.
+      - name: Remove pre-Kamal container
+        run: kamal server exec "docker rm -f api 2>/dev/null || true"
+
+      - name: Deploy
+        run: kamal deploy --skip-push
+
+      - name: Smoke test through the ALB
+        run: |
+          for i in $(seq 1 10); do
+            curl -fsS http://eventdriven-alb-1330003223.us-east-1.elb.amazonaws.com/health && exit 0
+            sleep 6
+          done
+          exit 1

@@ -75,6 +75,17 @@ SNS topic (FIFO): `arn:aws:sns:us-east-1:725335002518:order-events.fifo`. Set it
 
 Full design (network, security groups, IAM, tables, deploy flow, cost): [`docs/infrastructure.md`](docs/infrastructure.md)
 
+### Continuous deployment (Kamal)
+
+Every push to `main` runs `.github/workflows/deploy.yml`: tests, then `kamal build push` to ECR and `kamal deploy` to the Auto Scaling group's instances.
+
+- **Hosts:** `config/deploy.yml` looks up the InService instances of `eventdriven-autoscale` at deploy time.
+- **SSH:** tunnelled through SSM Session Manager (`AWS-StartSSHSession`); instances stay private with no port 22 open.
+- **AWS auth:** GitHub OIDC assumes `eventdriven-github-deploy` (trusted for `main` only). No AWS keys in GitHub.
+- **Routing:** ALB :80 → kamal-proxy :80 → container :8000, health check `/health`.
+- **GitHub settings:** secret `KAMAL_SSH_PRIVATE_KEY`, variable `AWS_DEPLOY_ROLE_ARN`.
+- **New instances** from the ASG get Docker and the deploy key from the launch template, but no app until the next deploy (re-run the workflow).
+
 ## Features
 
 - SNS topic with SQS subscriptions and per-queue filter policies

@@ -1,0 +1,53 @@
+# Kamal deploy for the Order Events API.
+#
+# Hosts are the Auto Scaling group's InService instances, looked up at deploy
+# time. Kamal reaches them by SSH tunnelled through SSM Session Manager, so the
+# instances stay in private subnets with no port 22 open.
+#
+# Traffic: ALB :80 -> kamal-proxy :80 on each instance -> container :8000.
+
+service: eventdriven
+image: eventdriven
+
+servers:
+  web:
+    hosts: <%= `aws autoscaling describe-auto-scaling-groups --region us-east-1 --auto-scaling-group-names eventdriven-autoscale --query "AutoScalingGroups[0].Instances[?LifecycleState=='InService'].InstanceId" --output json`.gsub(/\s+/, "") %>
+
+proxy:
+  ssl: false
+  app_port: 8000
+  healthcheck:
+    path: /health
+    interval: 3
+    timeout: 5
+
+registry:
+  server: 725335002518.dkr.ecr.us-east-1.amazonaws.com
+  username: AWS
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+builder:
+  arch: amd64
+
+# No AWS keys: boto3 in the container uses the instance role.
+env:
+  clear:
+    APP_ENV: prod
+    LOG_LEVEL: INFO
+    AWS_REGION: us-east-1
+    SNS_TOPIC_ARN: arn:aws:sns:us-east-1:725335002518:order-events.fifo
+    PAYMENTS_FIFO_QUEUE_NAME: payments.fifo
+
+logging:
+  driver: awslogs
+  options:
+    awslogs-region: us-east-1
+    awslogs-group: /eventdriven/api
+    awslogs-create-group: "true"
+
+ssh:
+  user: ubuntu
+  keys_only: true
+  keys: [ "~/.ssh/kamal_deploy" ]
+  proxy_command: "aws ssm start-session --region us-east-1 --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p"
