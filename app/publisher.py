@@ -34,15 +34,21 @@ class EventPublisher:
     def publish(self, event: Event) -> str:
         """Publish to the SNS topic. `event_type` is a message attribute so
         each SQS subscription's filter policy can pick the events it wants."""
+        params = {
+            "TopicArn": self._settings.sns_topic_arn,
+            "Message": event.model_dump_json(),
+            "MessageAttributes": {
+                "event_type": {"DataType": "String", "StringValue": event.event_type.value},
+                "event_id": {"DataType": "String", "StringValue": event.event_id},
+            },
+        }
+        # FIFO topics require a group: one order's events stay in order.
+        # event_id as dedup id means a retried publish of the same event is dropped.
+        if self._settings.sns_topic_arn.endswith(".fifo"):
+            params["MessageGroupId"] = event.data["order_id"]
+            params["MessageDeduplicationId"] = event.event_id
         try:
-            response = self._sns.publish(
-                TopicArn=self._settings.sns_topic_arn,
-                Message=event.model_dump_json(),
-                MessageAttributes={
-                    "event_type": {"DataType": "String", "StringValue": event.event_type.value},
-                    "event_id": {"DataType": "String", "StringValue": event.event_id},
-                },
-            )
+            response = self._sns.publish(**params)
         except (BotoCoreError, ClientError) as exc:
             logger.exception("SNS publish failed for event %s", event.event_id)
             raise PublishError(str(exc)) from exc
