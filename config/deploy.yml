@@ -38,6 +38,7 @@ env:
     AWS_REGION: us-east-1
     SNS_TOPIC_ARN: arn:aws:sns:us-east-1:725335002518:order-events.fifo
     PAYMENTS_FIFO_QUEUE_NAME: payments.fifo
+    ORDERS_TABLE: orders
 
 logging:
   driver: awslogs

@@ -50,6 +50,22 @@ class PaymentCreate(BaseModel):
     currency: str = Field(default="USD", min_length=3, max_length=3)
 
 
+class Order(BaseModel):
+    order_id: str
+    customer_email: str
+    total: Money
+    currency: str
+    status: str
+    cancel_reason: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class OrderPage(BaseModel):
+    items: list[Order]
+    next_token: str | None = None
+
+
 class PublishedEvent(BaseModel):
     event_id: str
     event_type: EventType

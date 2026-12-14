@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     sns_topic_arn: str
     payments_fifo_queue_name: str
+    orders_table: str
 
     @field_validator("aws_endpoint_url", "aws_access_key_id", "aws_secret_access_key", mode="before")
     @classmethod

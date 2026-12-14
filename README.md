@@ -38,13 +38,15 @@ Full write-up: [`docs/fanout-vs-direct-publish.md`](docs/fanout-vs-direct-publis
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/orders` | Publish `order.created` to the SNS topic (fans out to SQS queues) |
-| `POST` | `/orders/{order_id}/cancel` | Publish `order.cancelled` to the SNS topic |
+| `POST` | `/orders` | Save the order to DynamoDB `orders` (`status=created`), then publish `order.created`. `409` if the `order_id` exists |
+| `POST` | `/orders/{order_id}/cancel` | Set `status=cancelled`, then publish `order.cancelled`. `404` if unknown, `409` if already cancelled |
+| `GET` | `/orders` | List saved orders, paginated: `?limit=20&next_token=...` |
+| `GET` | `/orders/{order_id}` | One order with its current `status`; `404` if unknown |
 | `POST` | `/payments` | Send `payment.captured` to `payments.fifo` (`MessageGroupId = order_id`, `MessageDeduplicationId = payment_id`) |
 | `GET` | `/health` | Liveness: the process is up, no AWS calls |
 | `GET` | `/ready` | Readiness: SNS topic and FIFO queue reachable; `503` if not |
 
-Publish endpoints return `202` with `event_id`, `event_type` and `message_id`, or `503` if AWS is unreachable. Every message uses one envelope (`event_id`, `event_type`, `version`, `occurred_at`, `data`); `event_id` is the idempotency key for consumers. `event_type` is also set as an SNS message attribute so subscription filter policies can route on it. Interactive docs: `http://localhost:8000/docs`.
+Publish endpoints return `202` with `event_id`, `event_type` and `message_id`, or `503` if AWS is unreachable. Every message uses one envelope (`event_id`, `event_type`, `version`, `occurred_at`, `data`); `event_id` is the idempotency key for consumers. Order events carry the order's current `status` in `data`. The order is saved before its event is published; if publishing fails the save is undone and the API returns `503`, so a retry is always safe. `event_type` is also set as an SNS message attribute so subscription filter policies can route on it. Interactive docs: `http://localhost:8000/docs`.
 
 ### Configuration
 
