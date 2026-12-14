@@ -12,7 +12,7 @@ Region for everything: **us-east-1 (N. Virginia)**. Check the region selector at
 | 2 | CloudWatch alarms + alerts topic + log retention | ☐ To do |
 | 3 | Self-healing instances (ASG ELB health check, faster drain, start app on boot) | ☐ To do |
 | 4 | Save orders to DynamoDB (code) + `GET /orders` | ✅ Done (code, IAM, config); deploy by merging to `main` |
-| 5 | Use the Secrets Manager secret in the app (API key) | ☐ To do (secret already created) |
+| 5 | Use the Secrets Manager secret in the app (API key) | ✅ Done (code, config); deploy by merging to `main` |
 | 7 | Queue workers (email, audit, webhook, payments) | ☐ To do |
 
 Suggested order: **1 → 2 → 3** (console only, about an hour in total) → **4** → **5** → **7**.
@@ -148,7 +148,7 @@ REGISTRY=725335002518.dkr.ecr.us-east-1.amazonaws.com
 docker run -d --name api --restart unless-stopped -p 80:8000 \
   -e APP_ENV=prod -e LOG_LEVEL=INFO -e AWS_REGION=us-east-1 \
   -e SNS_TOPIC_ARN=arn:aws:sns:us-east-1:725335002518:order-events.fifo \
-  -e PAYMENTS_FIFO_QUEUE_NAME=payments.fifo -e ORDERS_TABLE=orders \
+  -e PAYMENTS_FIFO_QUEUE_NAME=payments.fifo -e ORDERS_TABLE=orders -e APP_SECRET_ID=eventdriven/api \
   --log-driver=awslogs --log-opt awslogs-region=us-east-1 \
   --log-opt awslogs-group=/eventdriven/api --log-opt awslogs-create-group=true \
   $REGISTRY/eventdriven:latest
@@ -208,6 +208,8 @@ Name it `eventdriven-orders-table` → **Create policy**.
 ---
 
 ## 5. Use the secret in the app
+
+> **Done.** `app/config.py` reads `eventdriven/api` at startup when `APP_SECRET_ID` is set (and refuses to start if it can't), `app/auth.py` checks `X-API-Key` on all `/orders` and `/payments` routes. `APP_SECRET_ID` is in `config/deploy.yml`. The notes below describe what was built.
 
 The secret is already created: **Secrets Manager → `eventdriven/api`**, with keys `API_KEY` and `WEBHOOK_SIGNING_SECRET`. The instance role can already read it (inline policy `eventdriven-app-secret`). To see the values: open the secret → **Retrieve secret value**.
 

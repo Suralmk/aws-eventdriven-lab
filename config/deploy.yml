@@ -39,6 +39,9 @@ env:
     SNS_TOPIC_ARN: arn:aws:sns:us-east-1:725335002518:order-events.fifo
     PAYMENTS_FIFO_QUEUE_NAME: payments.fifo
     ORDERS_TABLE: orders
+    # API_KEY and WEBHOOK_SIGNING_SECRET are read from this secret at startup
+    # with the instance role. The values never pass through Kamal or GitHub.
+    APP_SECRET_ID: eventdriven/api
 
 logging:
   driver: awslogs

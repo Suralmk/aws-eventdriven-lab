@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 
+from app.auth import require_api_key
 from app.config import APP_NAME, APP_VERSION, get_settings
 from app.orders import (
     InvalidPageToken,
@@ -26,6 +27,9 @@ from app.schemas import (
 
 router = APIRouter()
 
+# Business endpoints need X-API-Key; /health and /ready stay open for the ALB.
+PROTECTED = [Depends(require_api_key)]
+
 # Handlers are plain `def` on purpose: boto3 is blocking, and FastAPI runs
 # sync handlers in its threadpool so they don't stall the event loop.
 
@@ -48,7 +52,7 @@ def _store_unavailable(exc: StoreError) -> HTTPException:
 # that was not saved.
 
 
-@router.post("/orders", status_code=status.HTTP_202_ACCEPTED, response_model=PublishedEvent, tags=["orders"])
+@router.post("/orders", status_code=status.HTTP_202_ACCEPTED, response_model=PublishedEvent, tags=["orders"], dependencies=PROTECTED)
 def create_order(
     order: OrderCreate,
     publisher: EventPublisher = Depends(get_publisher),
@@ -75,6 +79,7 @@ def create_order(
     status_code=status.HTTP_202_ACCEPTED,
     response_model=PublishedEvent,
     tags=["orders"],
+    dependencies=PROTECTED,
 )
 def cancel_order(
     order_id: str,
@@ -101,7 +106,7 @@ def cancel_order(
         raise
 
 
-@router.get("/orders", response_model=OrderPage, tags=["orders"])
+@router.get("/orders", response_model=OrderPage, tags=["orders"], dependencies=PROTECTED)
 def list_orders(
     limit: int = Query(20, ge=1, le=100),
     next_token: str | None = Query(None, description="`next_token` from the previous page"),
@@ -116,7 +121,7 @@ def list_orders(
     return OrderPage(items=items, next_token=token)
 
 
-@router.get("/orders/{order_id}", response_model=Order, tags=["orders"])
+@router.get("/orders/{order_id}", response_model=Order, tags=["orders"], dependencies=PROTECTED)
 def get_order(order_id: str, store: OrderStore = Depends(get_order_store)):
     try:
         return store.get(order_id)
@@ -126,7 +131,7 @@ def get_order(order_id: str, store: OrderStore = Depends(get_order_store)):
         raise _store_unavailable(exc) from exc
 
 
-@router.post("/payments", status_code=status.HTTP_202_ACCEPTED, response_model=PublishedEvent, tags=["payments"])
+@router.post("/payments", status_code=status.HTTP_202_ACCEPTED, response_model=PublishedEvent, tags=["payments"], dependencies=PROTECTED)
 def create_payment(payment: PaymentCreate, publisher: EventPublisher = Depends(get_publisher)):
     event = Event(event_type=EventType.PAYMENT_CAPTURED, data=payment.model_dump(mode="json"))
     try:

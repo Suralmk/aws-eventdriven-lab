@@ -46,6 +46,8 @@ Full write-up: [`docs/fanout-vs-direct-publish.md`](docs/fanout-vs-direct-publis
 | `GET` | `/health` | Liveness: the process is up, no AWS calls |
 | `GET` | `/ready` | Readiness: SNS topic and FIFO queue reachable; `503` if not |
 
+**Authentication:** every endpoint except `/health` and `/ready` needs an `X-API-Key` header (`401` otherwise). In AWS the key is read at startup from the Secrets Manager secret named by `APP_SECRET_ID` (`eventdriven/api`); get it with `aws secretsmanager get-secret-value --secret-id eventdriven/api --query SecretString --output text`. Locally, set `API_KEY` in `.env`, or leave it empty to run without a key. In `/docs`, use **Authorize** to send it.
+
 Publish endpoints return `202` with `event_id`, `event_type` and `message_id`, or `503` if AWS is unreachable. Every message uses one envelope (`event_id`, `event_type`, `version`, `occurred_at`, `data`); `event_id` is the idempotency key for consumers. Order events carry the order's current `status` in `data`. The order is saved before its event is published; if publishing fails the save is undone and the API returns `503`, so a retry is always safe. `event_type` is also set as an SNS message attribute so subscription filter policies can route on it. Interactive docs: `http://localhost:8000/docs`.
 
 ### Configuration
