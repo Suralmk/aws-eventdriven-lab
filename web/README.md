@@ -17,7 +17,7 @@ npm run dev                  # http://localhost:5173
 
 | Variable | Default | What it does |
 |---|---|---|
-| `VITE_API_BASE_URL` | `https://eventdriven.sura.work` | API the console calls |
+| `VITE_API_BASE_URL` | `https://eventdriven-api.sura.work` | API the console calls |
 | `VITE_API_KEY` | empty | Sent as `X-API-Key`. Without it, order and payment calls get 401 |
 
 `VITE_*` values are compiled into the JavaScript bundle, so **anyone who opens the site can read the key**. Keep the deployment private, or rotate the key in `eventdriven/api` if the URL leaks.

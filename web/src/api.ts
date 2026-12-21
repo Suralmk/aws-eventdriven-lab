@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export const BASE_URL = (import.meta.env.VITE_API_BASE_URL || "https://eventdriven.sura.work").replace(/\/+$/, "");
+export const BASE_URL = (import.meta.env.VITE_API_BASE_URL || "https://eventdriven-api.sura.work").replace(/\/+$/, "");
 export const API_KEY: string = import.meta.env.VITE_API_KEY || "";
 
 export type Method = "GET" | "POST";
