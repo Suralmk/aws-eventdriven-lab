@@ -8,12 +8,12 @@ Region for everything: **us-east-1 (N. Virginia)**. Check the region selector at
 
 | # | Task | Status |
 |---|---|---|
-| 1 | SNS filter policies + raw message delivery | ☐ To do |
-| 2 | CloudWatch alarms + alerts topic + log retention | ☐ To do |
-| 3 | Self-healing instances (ASG ELB health check, faster drain, start app on boot) | ☐ To do |
-| 4 | Save orders to DynamoDB (code) + `GET /orders` | ✅ Done (code, IAM, config); deploy by merging to `main` |
-| 5 | Use the Secrets Manager secret in the app (API key) | ✅ Done (code, config); deploy by merging to `main` |
-| 7 | Queue workers (email, audit, webhook, payments) | ☐ To do |
+| 1 | SNS filter policies + raw message delivery | ✅ Done |
+| 2 | CloudWatch alarms + alerts topic + log retention | ✅ Done |
+| 3 | Self-healing instances (ASG ELB health check, faster drain, start app on boot) | ✅ Done (CPU scaling skipped on purpose) |
+| 4 | Save orders to DynamoDB (code) + `GET /orders` | ✅ Done and deployed |
+| 5 | Use the Secrets Manager secret in the app (API key) | ✅ Done and deployed |
+| 7 | Queue workers (email, audit, webhook, payments) | 🟡 Code done (`worker/`); AWS setup in [7. AWS setup](#aws-setup-console) to do, then deploy |
 
 Suggested order: **1 → 2 → 3** (console only, about an hour in total) → **4** → **5** → **7**.
 
@@ -229,51 +229,53 @@ The secret is already created: **Secrets Manager → `eventdriven/api`**, with k
 
 ## 7. Queue workers
 
-### Design
+### What was built
 
-**Use plain boto3 consumers, not Celery.** Celery's SQS transport only understands messages in its own (Kombu) format, so it cannot read the raw event JSON that SNS delivers.
-
-New package `worker/` in this repo, built into the same Docker image:
+Plain **boto3 long-polling SQS consumers**, not Celery: Celery's SQS transport only reads messages in its own (Kombu) format, not the raw event JSON SNS delivers. One process, `python -m worker`, runs one thread per queue. It ships in the same Docker image as the API and runs as a second Kamal role.
 
 ```
 worker/
-  __main__.py      # python -m worker --queues email-queue,audit-queue,...
-  consumer.py      # the generic receive → dedupe → handle → delete loop
+  __main__.py      # python -m worker [email] [audit] [webhook] [payments]  (default: all)
+  consumer.py      # receive -> dedupe -> handle -> delete, one queue
+  ledger.py        # processed-events table: which consumer finished which event
   handlers/
-    email.py
-    audit.py
-    webhook.py
-    payments.py
+    email.py       # email-queue    -> SES confirmation (logs only until SES_SENDER_EMAIL is set)
+    audit.py       # audit-queue    -> one JSON line per event on the `audit` logger
+    webhook.py     # webhook-queue  -> signed POST to WEBHOOK_TARGET_URL (logs only until set)
+    payments.py    # payments.fifo  -> order status `paid` in the orders table
 ```
 
-**`consumer.py` loop, per queue:**
+**The loop, per queue** (`worker/consumer.py`):
 
-1. `receive_message(WaitTimeSeconds=20, MaxNumberOfMessages=10)`: long polling, cheap when idle.
-2. Parse the body as `Event` (raw delivery from task 1 makes this the plain JSON).
-3. **Idempotency:** `put_item` into `processed-events` with `event_id` + `consumer` (the queue name) and `ConditionExpression="attribute_not_exists(event_id)"`. If it fails, the event was already handled: delete the message and continue.
-4. Call the handler. On success → `delete_message`. On exception → log it and **leave the message**. SQS makes it visible again after the visibility timeout (30 s), and after 3 failures moves it to the DLQ, which fires the alarm from task 2.
-5. On SIGTERM, finish the current batch and exit, so deploys don't lose work.
+1. `receive_message` with 20 s long polling, up to 10 messages.
+2. Parse the body as `Event` (raw delivery; an SNS envelope is unwrapped too).
+3. Skip it if `processed-events` already has `(event_id, consumer)`.
+4. Run the handler. Success: record it in `processed-events`, then delete the message. Exception: leave the message; SQS retries it after the visibility timeout and moves it to the DLQ after 3 attempts, which fires the task 2 alarm.
+5. FIFO: when one message fails, the rest of its group in that batch is left too, so payments are never applied out of order.
+6. SIGTERM (a deploy) finishes the batch in hand, then exits.
 
-> Order matters in step 3: if the handler fails after the dedupe record is written, the retry is skipped. Simplest fix: write the dedupe record **after** the handler succeeds, and make handlers safe to run twice (conditional writes, idempotent webhooks with the `event_id` in a header).
+The ledger record is written **after** the handler succeeds, so a failed attempt is retried, not skipped. Handlers are written to be safe to run twice anyway: `mark_paid` with the same `payment_id` is a no-op, and webhooks carry `X-Event-Id` for the receiver to dedupe.
 
-**Handlers:**
-
-| Queue | Handler |
-|---|---|
-| `email-queue` | Send an order confirmation with **SES** `send_email`. Start by only logging until SES is set up (see below). |
-| `audit-queue` | Write an append-only record (new DynamoDB table `audit-log`, or structured log lines). |
-| `webhook-queue` | `POST` the event JSON to a configured `WEBHOOK_URL` with headers `X-Event-Id` and `X-Signature: sha256=HMAC_SHA256(WEBHOOK_SIGNING_SECRET, body)`. 5 s timeout; a non-2xx status raises, so SQS retries. |
-| `payments.fifo` | `update_item` on `orders`: set `status = "paid"`, `payment_id`. FIFO + `MessageGroupId = order_id` keeps each order's payments in order. |
+**Payments:** an unknown order, a cancelled order or a second, different payment for a paid order raises. After 3 tries the message is in `payments-dlq.fifo` and the alarm emails you.
 
 ### AWS setup (console)
 
-**IAM → Roles → `eventdriven-ec2-role` → Add permissions → Create inline policy → JSON**, name `eventdriven-workers`:
+**1. Recreate `processed-events` with the right sort key.** The table's sort key is spelled `consumet`; the code uses `consumer`. The table is empty, so recreate it:
+**DynamoDB → Tables → `processed-events` → Actions → Delete table**, then **Create table**:
+- Table name `processed-events`
+- Partition key `event_id` (String), Sort key `consumer` (String)
+- Table settings: **Customize settings** → Capacity mode **On-demand** → Create.
+
+Then **Additional settings → Time to Live (TTL) → Turn on**, attribute name `expires_at`. Records then delete themselves after 7 days.
+
+**2. Worker permissions.** **IAM → Roles → `eventdriven-ec2-role` → Add permissions → Create inline policy → JSON**, name `eventdriven-workers`:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ConsumeQueues",
       "Effect": "Allow",
       "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueUrl", "sqs:GetQueueAttributes"],
       "Resource": [
@@ -284,14 +286,13 @@ worker/
       ]
     },
     {
+      "Sid": "IdempotencyLedger",
       "Effect": "Allow",
-      "Action": ["dynamodb:PutItem", "dynamodb:UpdateItem"],
-      "Resource": [
-        "arn:aws:dynamodb:us-east-1:725335002518:table/processed-events",
-        "arn:aws:dynamodb:us-east-1:725335002518:table/orders"
-      ]
+      "Action": ["dynamodb:GetItem", "dynamodb:PutItem"],
+      "Resource": "arn:aws:dynamodb:us-east-1:725335002518:table/processed-events"
     },
     {
+      "Sid": "OrderEmails",
       "Effect": "Allow",
       "Action": "ses:SendEmail",
       "Resource": "*"
@@ -300,41 +301,30 @@ worker/
 }
 ```
 
-**SES (for the email worker):** **Amazon SES → Configuration → Identities → Create identity → Email address** → enter the sender address → **Create identity**, then click the link in the verification email. New accounts are in the **SES sandbox**: you can only send *to* verified addresses too, so verify your own test recipient the same way. Request production access later from **SES → Account dashboard**.
+`dynamodb:UpdateItem` on `orders` (for payments) is already in `eventdriven-orders-table`.
 
-**Visibility timeout:** if a handler can take longer than 30 s (slow webhooks), raise it in **SQS → queue → Edit → Configuration → Visibility timeout** to at least 6× the handler timeout.
+**3. Optional: real emails.** **Amazon SES → Configuration → Identities → Create identity → Email address** → enter the sender → click the link in the verification email. New accounts are in the **SES sandbox** and can only send *to* verified addresses, so verify your test recipient the same way. Then set `SES_SENDER_EMAIL` in `config/deploy.yml`.
+
+**4. Optional: real webhooks.** Get a test URL (for example from webhook.site) and set `WEBHOOK_TARGET_URL` in `config/deploy.yml`. The signing secret is already in `eventdriven/api`.
+
+**5. Clean up old test data first.** `payments.fifo` holds one smoke-test payment for `ord-smoke-1`, an order that doesn't exist. The payments worker would retry it 3 times and dead-letter it, and the alarm would email you. Purge it: **SQS → `payments.fifo` → Purge**.
 
 ### Deploy with Kamal
 
-Add a second role in `config/deploy.yml`. Workers are not web servers, so they get no proxy:
+Already in `config/deploy.yml`: a `workers` role on the same hosts, `cmd: python -m worker`, no proxy, plus the queue and table names in `env.clear`. After the AWS setup above, merge `develop` into `main`; the workflow deploys both roles.
 
-```yaml
-servers:
-  web:
-    hosts: <%= ...same ASG lookup... %>
-  workers:
-    hosts: <%= ...same ASG lookup... %>
-    cmd: python -m worker --queues email-queue,audit-queue,webhook-queue,payments.fifo
-    proxy: false
-```
-
-Add `WEBHOOK_URL` to `env.clear`. If workers later need to scale separately from the API, give them their own ASG and a separate host lookup.
+If workers later need to scale separately from the API, give them their own ASG and host lookup.
 
 ### Tests (moto)
 
-- A message is handled once and deleted.
-- The same `event_id` delivered twice is handled once.
-- A failing handler leaves the message in the queue.
-- The webhook signature matches `HMAC_SHA256(secret, body)`.
-
-> `test/` is currently in `.gitignore`, so CI skips tests. Remove that line and commit the tests so the Deploy workflow runs them before every deploy.
+`test/test_worker.py`: handled once and deleted; duplicate skipped; same event handled once per queue; failing handler leaves the message; unreadable message left for the DLQ; FIFO group held back after a failure; payment marks the order paid (and is a no-op when repeated); payments for unknown, cancelled or already-paid orders fail; SES send; audit line; webhook signature; non-2xx webhook raises. `test/` is no longer git-ignored, so CI runs them before every deploy.
 
 ### Verify in AWS
 
 1. `POST /orders` → within seconds, `email-queue` and `audit-queue` are empty again (**SQS → Queues**, column *Messages available*).
 2. **DynamoDB → `processed-events` → Explore table items** shows one row per event and consumer.
 3. **CloudWatch → Log groups → `/eventdriven/api`** shows the worker log lines.
-4. Point `WEBHOOK_URL` at a URL that returns 500: after 3 tries the message is in `webhook-dlq` and the alarm email arrives.
+4. Point `WEBHOOK_TARGET_URL` at a URL that returns 500: after 3 tries the message is in `webhook-dlq` and the alarm email arrives.
 
 ### Later
 

@@ -9,16 +9,16 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Any
 
-import boto3
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import BotoCoreError, ClientError
 
-from app.config import Settings, get_settings
+from app.config import Settings, aws_session, get_settings
 
 
 class OrderStatus(StrEnum):
     CREATED = "created"
     CANCELLED = "cancelled"
+    PAID = "paid"
 
 
 class OrderExists(Exception):
@@ -29,8 +29,13 @@ class OrderNotFound(Exception):
     """No order with this order_id."""
 
 
-class OrderAlreadyCancelled(Exception):
-    """The order was cancelled before."""
+class OrderStatusConflict(Exception):
+    """The order is not in the status the change requires."""
+
+    def __init__(self, order_id: str, current: str):
+        super().__init__(f"Order {order_id} is {current}")
+        self.order_id = order_id
+        self.current = current
 
 
 class InvalidPageToken(Exception):
@@ -51,12 +56,7 @@ def _is_conditional_failure(exc: ClientError) -> bool:
 
 class OrderStore:
     def __init__(self, settings: Settings):
-        session = boto3.session.Session(
-            region_name=settings.aws_region,
-            aws_access_key_id=settings.aws_access_key_id,
-            aws_secret_access_key=settings.aws_secret_access_key,
-        )
-        self._table = session.resource(
+        self._table = aws_session(settings).resource(
             "dynamodb", endpoint_url=settings.aws_endpoint_url
         ).Table(settings.orders_table)
 
@@ -97,7 +97,7 @@ class OrderStore:
         reason: str | None = None,
     ) -> dict[str, Any]:
         """Move an order from `expected` to `status`. Raises OrderNotFound or,
-        if it is in another status, OrderAlreadyCancelled."""
+        if it is in another status, OrderStatusConflict."""
         try:
             response = self._table.update_item(
                 Key={"order_id": order_id},
@@ -110,9 +110,32 @@ class OrderStore:
             )
         except ClientError as exc:
             if _is_conditional_failure(exc):
-                if "Item" not in exc.response:
-                    raise OrderNotFound(order_id) from exc
-                raise OrderAlreadyCancelled(order_id) from exc
+                raise _condition_error(order_id, exc) from exc
+            raise StoreError(str(exc)) from exc
+        except BotoCoreError as exc:
+            raise StoreError(str(exc)) from exc
+        return response["Attributes"]
+
+    def mark_paid(self, order_id: str, payment_id: str) -> dict[str, Any]:
+        """Move a `created` order to `paid`. Repeating it with the same
+        payment_id is a no-op, so a redelivered payment message is safe."""
+        try:
+            response = self._table.update_item(
+                Key={"order_id": order_id},
+                UpdateExpression="SET #s = :paid, payment_id = :p, updated_at = :t",
+                ConditionExpression=Attr("order_id").exists()
+                & (
+                    Attr("status").eq(OrderStatus.CREATED.value)
+                    | (Attr("status").eq(OrderStatus.PAID.value) & Attr("payment_id").eq(payment_id))
+                ),
+                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeValues={":paid": OrderStatus.PAID.value, ":p": payment_id, ":t": _now()},
+                ReturnValues="ALL_NEW",
+                ReturnValuesOnConditionCheckFailure="ALL_OLD",
+            )
+        except ClientError as exc:
+            if _is_conditional_failure(exc):
+                raise _condition_error(order_id, exc) from exc
             raise StoreError(str(exc)) from exc
         except BotoCoreError as exc:
             raise StoreError(str(exc)) from exc
@@ -139,6 +162,17 @@ class OrderStore:
             raise StoreError(str(exc)) from exc
         last_key = response.get("LastEvaluatedKey")
         return response.get("Items", []), _encode_token(last_key) if last_key else None
+
+
+def _condition_error(order_id: str, exc: ClientError) -> Exception:
+    """Turn a failed update condition into OrderNotFound or OrderStatusConflict."""
+    item = exc.response.get("Item")
+    if item is None:
+        return OrderNotFound(order_id)
+    current = item["status"]["S"]
+    if current == OrderStatus.PAID.value and "payment_id" in item:
+        current = f"paid by {item['payment_id']['S']}"
+    return OrderStatusConflict(order_id, current)
 
 
 def _encode_token(key: dict[str, Any]) -> str:

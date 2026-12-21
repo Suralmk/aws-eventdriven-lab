@@ -3,11 +3,9 @@
 import logging
 from functools import lru_cache
 
-import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from app.config import Settings, get_settings
-
+from app.config import Settings, aws_session, get_settings
 from app.schemas import Event
 
 logger = logging.getLogger(__name__)
@@ -20,13 +18,7 @@ class PublishError(Exception):
 class EventPublisher:
     def __init__(self, settings: Settings):
         self._settings = settings
-        # Credentials from .env are passed explicitly: pydantic-settings reads
-        # .env but does not export it, so boto3 would not otherwise see them.
-        session = boto3.session.Session(
-            region_name=settings.aws_region,
-            aws_access_key_id=settings.aws_access_key_id,
-            aws_secret_access_key=settings.aws_secret_access_key,
-        )
+        session = aws_session(settings)
         self._sns = session.client("sns", endpoint_url=settings.aws_endpoint_url)
         self._sqs = session.client("sqs", endpoint_url=settings.aws_endpoint_url)
         self._payments_queue_url: str | None = None
@@ -90,7 +82,6 @@ class EventPublisher:
             status["sqs_payments_fifo"] = "ok"
         except (BotoCoreError, ClientError) as exc:
             status["sqs_payments_fifo"] = f"error: {exc}"
-            
         return status
 
     def _get_payments_queue_url(self) -> str:

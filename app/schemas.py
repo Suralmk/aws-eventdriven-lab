@@ -57,6 +57,7 @@ class Order(BaseModel):
     currency: str
     status: str
     cancel_reason: str | None = None
+    payment_id: str | None = None
     created_at: datetime
     updated_at: datetime
 
