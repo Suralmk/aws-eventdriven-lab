@@ -53,8 +53,7 @@ class Settings(BaseSettings):
     webhook_signing_secret: SecretStr | None = None
 
     # Browser origins allowed to call the API (comma-separated), e.g. the
-    # web/ console on Vercel. Empty: no CORS headers, browsers are refused.
-    cors_origins: str | None = None
+    cors_origins: str | None = "https://aws-eventdriven-lab.vercel.app"
 
     @property
     def cors_origin_list(self) -> list[str]:

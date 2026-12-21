@@ -3,8 +3,7 @@ name: Deploy
 on:
   push:
     branches: [main]
-    # The web/ console deploys to Vercel on its own; changes there alone
-    # must not redeploy the backend.
+    # The web/ console deploys to Vercel on its own, so changes there skip this.
     paths-ignore:
       - "web/**"
   workflow_dispatch:

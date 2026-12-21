@@ -57,9 +57,8 @@ env:
     # API_KEY and WEBHOOK_SIGNING_SECRET are read from this secret at startup
     # with the instance role. The values never pass through Kamal or GitHub.
     APP_SECRET_ID: eventdriven/api
-    # Browser origins for the web/ console (comma-separated). Add the
-    # Vercel URL once it exists.
-    CORS_ORIGINS: http://localhost:5173
+    # Browser origins for the web/ console (comma-separated).
+    CORS_ORIGINS: https://aws-eventdriven-lab.vercel.app,http://localhost:5173
 
 logging:
   driver: awslogs
