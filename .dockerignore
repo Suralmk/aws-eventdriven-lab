@@ -1,0 +1,9 @@
+# The image needs only the API and the workers (see Dockerfile).
+# Everything else, including the web/ console (deployed to Vercel), stays out
+# of the build context.
+*
+!requirements.txt
+!app/
+!worker/
+**/__pycache__
+**/*.py[cod]
