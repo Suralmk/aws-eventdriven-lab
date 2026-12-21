@@ -39,7 +39,7 @@ Full write-up: [`docs/fanout-vs-direct-publish.md`](docs/fanout-vs-direct-publis
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/orders` | Save the order to DynamoDB `orders` (`status=created`), then publish `order.created`. `409` if the `order_id` exists |
-| `POST` | `/orders/{order_id}/cancel` | Set `status=cancelled`, then publish `order.cancelled`. `404` if unknown, `409` if already cancelled |
+| `POST` | `/orders/{order_id}/cancel` | Set `status=cancelled`, then publish `order.cancelled`. `404` if unknown, `409` if already cancelled or paid |
 | `GET` | `/orders` | List saved orders, paginated: `?limit=20&next_token=...` |
 | `GET` | `/orders/{order_id}` | One order with its current `status`; `404` if unknown |
 | `POST` | `/payments` | Send `payment.captured` to `payments.fifo` (`MessageGroupId = order_id`, `MessageDeduplicationId = payment_id`) |
@@ -89,6 +89,19 @@ Every push to `main` runs `.github/workflows/deploy.yml`: tests, then `kamal bui
 - **Routing:** ALB :80 → kamal-proxy :80 → container :8000, health check `/health`.
 - **GitHub settings:** secret `KAMAL_SSH_PRIVATE_KEY`, variable `AWS_DEPLOY_ROLE_ARN`.
 - **New instances** from the ASG get Docker and the deploy key from the launch template, but no app until the next deploy (re-run the workflow).
+
+## Workers
+
+`python -m worker` consumes the queues with plain boto3 long polling, one thread per queue. It ships in the same image as the API and runs as the Kamal `workers` role.
+
+| Worker | Queue | Does |
+|---|---|---|
+| `email` | `email-queue` | Order confirmation through SES (only logs until `SES_SENDER_EMAIL` is set) |
+| `audit` | `audit-queue` | One JSON line per event on the `audit` logger (CloudWatch Logs) |
+| `webhook` | `webhook-queue` | POSTs the event to `WEBHOOK_TARGET_URL` with `X-Signature: sha256=HMAC(WEBHOOK_SIGNING_SECRET, body)` (only logs until set) |
+| `payments` | `payments.fifo` | Sets the order's `status=paid` and `payment_id` |
+
+Each message is skipped if `processed-events` already has its `(event_id, consumer)`, deleted only after its handler succeeds, and otherwise left for SQS to retry and finally dead-letter. Run one worker locally with `python -m worker audit`.
 
 ## Features
 
@@ -147,7 +160,8 @@ The message is retried 3 times, moves to the DLQ, the CloudWatch alarm fires, an
 ## Project layout
 
 ```
-app/            FastAPI app and event publisher (Celery workers, idempotency to come)
+app/            FastAPI app, event publisher, orders store
+worker/         SQS consumers (email, audit, webhook, payments) and idempotency ledger
 lambdas/        DLQ processor
 terraform/      Terraform modules (and optional CDK)
 observability/  Grafana, Prometheus, YACE, Logs Insights queries
@@ -167,7 +181,8 @@ docs/           Architecture, diagrams, write-ups
 
 ## Design notes and gotchas
 
-- **SNS envelope:** SNS wraps messages in a JSON envelope unless raw message delivery is enabled. Celery expects its own message format, so a thin bridge (`app/workers/bridge.py`) reads from SQS and dispatches Celery tasks.
+- **SNS envelope:** SNS wraps messages in a JSON envelope unless raw message delivery is enabled. Raw delivery is on; the workers unwrap an envelope anyway.
+- **No Celery:** Celery's SQS transport only reads its own (Kombu) message format, so the workers are plain boto3 consumers.
 - **Visibility timeout** must exceed the longest task runtime, or messages get processed twice.
 - **No Celery result backend on SQS.** Use Redis or Postgres if results are needed.
 - **ETA/countdown tasks** are limited by the visibility timeout, so avoid long delays.
@@ -182,9 +197,11 @@ CloudWatch alarms own DLQ depth alerts. Optional Grafana dashboards read CloudWa
 ## Testing
 
 ```bash
-make test          # unit tests
-make test-int      # integration tests against LocalStack
+pip install -r requirements-dev.txt
+python -m pytest -q        # API and worker tests, AWS mocked with moto
 ```
+
+CI runs the same tests before every deploy.
 
 ## License
 

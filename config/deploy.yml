@@ -5,13 +5,21 @@
 # instances stay in private subnets with no port 22 open.
 #
 # Traffic: ALB :80 -> kamal-proxy :80 on each instance -> container :8000.
+# Each instance also runs one `workers` container (no proxy, no port).
+
+<% asg_hosts = `aws autoscaling describe-auto-scaling-groups --region us-east-1 --auto-scaling-group-names eventdriven-autoscale --query "AutoScalingGroups[0].Instances[?LifecycleState=='InService'].InstanceId" --output json`.gsub(/\s+/, "") %>
 
 service: eventdriven
 image: eventdriven
 
 servers:
   web:
-    hosts: <%= `aws autoscaling describe-auto-scaling-groups --region us-east-1 --auto-scaling-group-names eventdriven-autoscale --query "AutoScalingGroups[0].Instances[?LifecycleState=='InService'].InstanceId" --output json`.gsub(/\s+/, "") %>
+    hosts: <%= asg_hosts %>
+  # SQS consumers: email, audit, webhook, payments (see worker/).
+  workers:
+    hosts: <%= asg_hosts %>
+    cmd: python -m worker
+    proxy: false
 
 proxy:
   ssl: false
@@ -38,10 +46,20 @@ env:
     AWS_REGION: us-east-1
     SNS_TOPIC_ARN: arn:aws:sns:us-east-1:725335002518:order-events.fifo
     PAYMENTS_FIFO_QUEUE_NAME: payments.fifo
+    EMAIL_QUEUE_NAME: email-queue
+    AUDIT_QUEUE_NAME: audit-queue
+    WEBHOOK_QUEUE_NAME: webhook-queue
     ORDERS_TABLE: orders
+    PROCESSED_EVENTS_TABLE: processed-events
+    # Until these are set, the email and webhook workers only log.
+    # SES_SENDER_EMAIL: orders@your-domain
+    # WEBHOOK_TARGET_URL: https://...
     # API_KEY and WEBHOOK_SIGNING_SECRET are read from this secret at startup
     # with the instance role. The values never pass through Kamal or GitHub.
     APP_SECRET_ID: eventdriven/api
+    # Browser origins for the web/ console (comma-separated). Add the
+    # Vercel URL once it exists.
+    CORS_ORIGINS: http://localhost:5173
 
 logging:
   driver: awslogs

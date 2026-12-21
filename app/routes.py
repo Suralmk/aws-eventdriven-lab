@@ -5,10 +5,10 @@ from app.auth import require_api_key
 from app.config import APP_NAME, APP_VERSION, get_settings
 from app.orders import (
     InvalidPageToken,
-    OrderAlreadyCancelled,
     OrderExists,
     OrderNotFound,
     OrderStatus,
+    OrderStatusConflict,
     OrderStore,
     StoreError,
     get_order_store,
@@ -92,8 +92,8 @@ def cancel_order(
         store.set_status(order_id, OrderStatus.CANCELLED, expected=OrderStatus.CREATED, reason=reason)
     except OrderNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order {order_id} not found") from exc
-    except OrderAlreadyCancelled as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order_id} is already cancelled") from exc
+    except OrderStatusConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order_id} is already {exc.current}") from exc
     except StoreError as exc:
         raise _store_unavailable(exc) from exc
 

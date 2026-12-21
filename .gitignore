@@ -62,4 +62,3 @@ observability/**/data/
 .DS_Store
 Thumbs.db
 env/
-test/
